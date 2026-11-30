@@ -12,12 +12,12 @@ public class NotificationRequestValidator
         implements ConstraintValidator<ValidNotificationRequest, NotificationRequest> {
 
     private static final Pattern EMAIL = Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
+    private static final Pattern SMS = Pattern.compile("\\+[1-9][0-9]{1,14}");
 
     @Override
     public boolean isValid(NotificationRequest request, ConstraintValidatorContext context) {
         NotificationChannel channel = request.getChannel();
 
-        // A missing channel is reported by @NotNull; channels without recipients need no checks
         if (channel == null || !channel.requiresRecipients()) {
             return true;
         }
@@ -26,9 +26,24 @@ public class NotificationRequestValidator
         if (recipients == null || recipients.isEmpty()) {
             return reject(context, "Enter at least one recipient");
         }
+
+        if (channel == NotificationChannel.SMS) {
+            if (recipients.size() != 1) {
+                return reject(context, "Enter exactly one phone number for SMS");
+            }
+
+            String number = recipients.getFirst();
+            if (number == null || !SMS.matcher(number).matches()) {
+                return reject(context, "Enter a phone number in international format, e.g. +351912345678");
+            }
+
+            return true;
+        }
+
         if (recipients.stream().anyMatch(r -> r == null || !EMAIL.matcher(r.trim()).matches())) {
             return reject(context, "Invalid email address");
         }
+
         return true;
     }
 

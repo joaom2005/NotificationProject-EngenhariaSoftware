@@ -41,6 +41,10 @@ public class Notification {
 
     private LocalDateTime claimUntil;
 
+    @Column(nullable = false, length = 100,
+            columnDefinition = "varchar(100) default 'WEB'")
+    private String sourceApplication = "WEB";
+
     // Delivery tracking
 
     // The column default only matters for rows created before delivery tracking existed:
@@ -231,5 +235,12 @@ public class Notification {
 
     public NotificationPriority getPriority() {
         return priority;
+    }
+
+    public String getSourceApplication() {
+        return sourceApplication;
+    }
+    public void setSourceApplication(String sourceApplication) {
+        this.sourceApplication = Objects.requireNonNull(sourceApplication);
     }
 }

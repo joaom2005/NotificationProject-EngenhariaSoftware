@@ -25,10 +25,7 @@ public class NotificationRequest {
     @NotNull(message = "Select a priority")
     private NotificationPriority priority = NotificationPriority.NORMAL;
 
-    public NotificationPriority getPriority() {
-        return priority;
-    }
-
+    public NotificationPriority getPriority() { return priority; }
     public void setPriority(NotificationPriority priority) {
         this.priority = priority;
     }

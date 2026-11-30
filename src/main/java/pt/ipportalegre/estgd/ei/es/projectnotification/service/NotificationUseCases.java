@@ -9,5 +9,6 @@ public interface NotificationUseCases {
     List<Notification> getNotifications();
     List<Notification> getSortedNotifications();
     Notification getNotification(Long id);
-    void createNotification(NotificationRequest request);
+    default void createNotification(NotificationRequest request) { createNotification(request, "WEB"); }
+    Long createNotification(NotificationRequest request, String sourceApplication);
 }

@@ -41,13 +41,15 @@ public class NotificationServiceImpl implements NotificationUseCases {
     }
 
     @Override
-    public void createNotification(NotificationRequest request) {
-        // A new Notification starts as PENDING, so saving it is enough to queue it
-        notificationRepository.save(new Notification(
+    public Long createNotification(NotificationRequest request, String sourceApplication) {
+        Notification notification = new Notification(
                 request.getRecipients(),
                 request.getSubject(),
                 request.getMessage(),
                 request.getChannel(),
-                request.getPriority()));
+                request.getPriority());
+
+        notification.setSourceApplication(sourceApplication);
+        return notificationRepository.save(notification).getId();
     }
 }
