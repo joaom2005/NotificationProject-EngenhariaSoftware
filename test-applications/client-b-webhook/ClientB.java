@@ -4,11 +4,13 @@ import com.sun.net.httpserver.HttpServer;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.regex.Pattern;
 
 public class ClientB {
 
@@ -17,6 +19,9 @@ public class ClientB {
 
     private static final String WEBHOOK_PATH = "/webhooks/notifications";
     private static final int WEBHOOK_PORT = 8081;
+
+    private static final URI TOKEN_URL = URI.create(
+            "http://localhost:8082/realms/notifications/protocol/openid-connect/token");
 
     public static void main(String[] args) {
         try {
@@ -74,15 +79,9 @@ public class ClientB {
     }
 
     private static void callApi(String id) throws IOException, InterruptedException {
-        String apiKey = System.getenv("NOTIFICATION_CLIENT_B_KEY");
-        if (apiKey == null || apiKey.isBlank()) {
-            throw new IllegalArgumentException("Define NOTIFICATION_CLIENT_B_KEY.");
-        }
-
         String url = id == null ? API_URL : API_URL + "/" + id;
         HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofSeconds(10))
-                .header("X-Api-Key", apiKey);
+                .timeout(Duration.ofSeconds(10));
 
         if (id == null) {
             String json = """
@@ -105,11 +104,42 @@ public class ClientB {
                 .build();
 
         HttpResponse<String> response = client.send(
-                request.build(), HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                request.header("Authorization", "Bearer " + requestToken(client)).build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
 
         System.out.println("HTTP " + response.statusCode());
         response.headers().firstValue("Location")
                 .ifPresent(location -> System.out.println("Location: " + location));
         System.out.println(response.body());
+    }
+
+    private static String requestToken(HttpClient client) throws IOException, InterruptedException {
+        String secret = System.getenv("NOTIFICATION_CLIENT_B_SECRET");
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalArgumentException("Define NOTIFICATION_CLIENT_B_SECRET.");
+        }
+
+        String form = "grant_type=client_credentials&client_id=CLIENT_B&client_secret="
+                + URLEncoder.encode(secret, StandardCharsets.UTF_8);
+        HttpRequest request = HttpRequest.newBuilder(TOKEN_URL)
+                .timeout(Duration.ofSeconds(10))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(form))
+                .build();
+
+        HttpResponse<String> response = client.send(request,
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (response.statusCode() != 200) {
+            throw new IOException("O Keycloak devolveu HTTP " + response.statusCode());
+        }
+
+        // Keycloak returns a signed JWT, whose characters need no JSON escaping.
+        var token = Pattern.compile(
+                        "\"access_token\"\\s*:\\s*\"([A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+){2})\"")
+                .matcher(response.body());
+        if (!token.find()) {
+            throw new IOException("A resposta do Keycloak não contém um JWT de acesso.");
+        }
+        return token.group(1);
     }
 }

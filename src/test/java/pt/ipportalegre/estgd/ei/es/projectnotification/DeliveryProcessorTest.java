@@ -13,6 +13,8 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import pt.ipportalegre.estgd.ei.es.projectnotification.delivery.DeliveryProcessor;
+import pt.ipportalegre.estgd.ei.es.projectnotification.delivery.NotificationClaimer;
+import pt.ipportalegre.estgd.ei.es.projectnotification.delivery.PriorityPolicy;
 import pt.ipportalegre.estgd.ei.es.projectnotification.delivery.RetryPolicy;
 import pt.ipportalegre.estgd.ei.es.projectnotification.entity.DeliveryAttempt;
 import pt.ipportalegre.estgd.ei.es.projectnotification.entity.Notification;
@@ -127,9 +129,20 @@ class DeliveryProcessorTest {
     }
 
     private DeliveryProcessor processorWith(NotificationSender sender, Duration retryDelay) {
-        return new DeliveryProcessor(repository,
+        TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
+
+        NotificationClaimer notificationClaimer = new NotificationClaimer(
+                repository,
+                transactionTemplate,
+                clock,
+                new PriorityPolicy("5m", "10m"),
+                "5m");
+
+        return new DeliveryProcessor(
+                repository,
                 new NotificationSenderRegistry(List.of(sender)),
-                new TransactionTemplate(transactionManager),
+                transactionTemplate,
+                notificationClaimer,
                 clock,
                 new RetryPolicy(MAX_ATTEMPTS, retryDelay));
     }

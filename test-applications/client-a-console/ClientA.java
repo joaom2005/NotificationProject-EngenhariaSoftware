@@ -1,38 +1,24 @@
 import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 public class ClientA {
 
     private static final String API_URL =
             "http://localhost:8080/api/v1/notifications";
 
+    private static final URI TOKEN_URL = URI.create(
+            "http://localhost:8082/realms/notifications/protocol/openid-connect/token");
+
     public static void main(String[] args) {
         if (args.length == 0) {
-            printUsage();
-            return;
-        }
-
-        String apiKey = System.getenv("NOTIFICATION_CLIENT_A_KEY");
-        if (apiKey == null || apiKey.isBlank()) {
-            System.err.println("Define a variável NOTIFICATION_CLIENT_A_KEY.");
-            return;
-        }
-
-        HttpRequest request;
-        try {
-            request = switch (args[0]) {
-                case "send" -> buildSendRequest(args, apiKey);
-                case "status" -> buildStatusRequest(args, apiKey);
-                default -> throw new IllegalArgumentException("Comando desconhecido.");
-            };
-        } catch (IllegalArgumentException exception) {
-            System.err.println(exception.getMessage());
             printUsage();
             return;
         }
@@ -42,13 +28,22 @@ public class ClientA {
                 .build();
 
         try {
+            HttpRequest.Builder request = switch (args[0]) {
+                case "send" -> buildSendRequest(args);
+                case "status" -> buildStatusRequest(args);
+                default -> throw new IllegalArgumentException("Comando desconhecido.");
+            };
             HttpResponse<String> response = client.send(
-                    request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+                    request.header("Authorization", "Bearer " + requestToken(client)).build(),
+                    HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
 
             System.out.println("HTTP " + response.statusCode());
             response.headers().firstValue("Location")
                     .ifPresent(location -> System.out.println("Location: " + location));
             System.out.println(response.body());
+        } catch (IllegalArgumentException exception) {
+            System.err.println(exception.getMessage());
+            printUsage();
         } catch (IOException exception) {
             System.err.println("Erro no pedido HTTP: " + exception.getMessage());
         } catch (InterruptedException exception) {
@@ -57,7 +52,7 @@ public class ClientA {
         }
     }
 
-    private static HttpRequest buildSendRequest(String[] args, String apiKey) {
+    private static HttpRequest.Builder buildSendRequest(String[] args) {
         if (args.length > 2) {
             throw new IllegalArgumentException("O comando send aceita uma prioridade.");
         }
@@ -79,29 +74,56 @@ public class ClientA {
                 }
                 """.formatted(priority);
 
-        return requestTo(API_URL, apiKey)
+        return requestTo(API_URL)
                 .header("Content-Type", "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
-                .build();
+                .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8));
     }
 
-    private static HttpRequest buildStatusRequest(String[] args, String apiKey) {
+    private static HttpRequest.Builder buildStatusRequest(String[] args) {
         if (args.length != 2 || !args[1].matches("[1-9][0-9]*")) {
             throw new IllegalArgumentException("O comando status precisa de um ID positivo.");
         }
 
-        return requestTo(API_URL + "/" + args[1], apiKey)
-                .GET()
-                .build();
+        return requestTo(API_URL + "/" + args[1])
+                .GET();
     }
 
-    private static HttpRequest.Builder requestTo(String url, String apiKey) {
+    private static HttpRequest.Builder requestTo(String url) {
         return HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofSeconds(10))
-                .header("X-Api-Key", apiKey);
+                .timeout(Duration.ofSeconds(10));
     }
 
     private static void printUsage() {
         System.out.println("Comandos: send [HIGH|NORMAL|LOW] ou status <id>");
+    }
+
+    private static String requestToken(HttpClient client) throws IOException, InterruptedException {
+        String secret = System.getenv("NOTIFICATION_CLIENT_A_SECRET");
+        if (secret == null || secret.isBlank()) {
+            throw new IllegalArgumentException("Define NOTIFICATION_CLIENT_A_SECRET.");
+        }
+
+        String form = "grant_type=client_credentials&client_id=CLIENT_A&client_secret="
+                + URLEncoder.encode(secret, StandardCharsets.UTF_8);
+        HttpRequest request = HttpRequest.newBuilder(TOKEN_URL)
+                .timeout(Duration.ofSeconds(10))
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .POST(HttpRequest.BodyPublishers.ofString(form))
+                .build();
+
+        HttpResponse<String> response = client.send(request,
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (response.statusCode() != 200) {
+            throw new IOException("O Keycloak devolveu HTTP " + response.statusCode());
+        }
+
+        // Keycloak returns a signed JWT, whose characters need no JSON escaping.
+        var token = Pattern.compile(
+                        "\"access_token\"\\s*:\\s*\"([A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+){2})\"")
+                .matcher(response.body());
+        if (!token.find()) {
+            throw new IOException("A resposta do Keycloak não contém um JWT de acesso.");
+        }
+        return token.group(1);
     }
 }
