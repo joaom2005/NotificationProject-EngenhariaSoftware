@@ -13,8 +13,8 @@ import java.time.Duration;
  * to handle whatever is due. Contains no delivery logic on purpose, so the
  * trigger can be replaced (event, queue, ...) without touching the processor.
  *
- * <p>fixedDelay (not fixedRate) guarantees a run never overlaps with the previous
- * one, so the same notification is never processed twice at the same time.
+ * <p>Each worker waits for its own previous poll to finish. Different workers
+ * can poll concurrently and reserve work through the database.
  */
 @Component
 public class DeliveryScheduler implements SchedulingConfigurer {

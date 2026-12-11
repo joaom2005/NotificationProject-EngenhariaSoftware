@@ -165,6 +165,40 @@ class DeliveryProcessorTest {
         }
     }
 
+    // Worker reservations
+
+    @Test
+    void anotherWorkerCannotSendWhileReservationIsActive() {
+        DeliveryProcessor otherWorker = processorWith(senderOf(n -> fail("Notification is reserved")));
+        DeliveryProcessor worker = processorWith(senderOf(n -> {
+            assertTrue(n.getNextAttemptAt().isAfter(LocalDateTime.now(clock)));
+            otherWorker.processDueNotifications();
+        }));
+
+        worker.processDueNotifications();
+
+        assertEquals(NotificationStatus.SENT, notification.getStatus());
+        assertEquals(1, notification.getAttemptCount());
+        assertNull(notification.getNextAttemptAt());
+    }
+
+    @Test
+    void expiredReservationCanBeTakenAndOldOutcomeIsDiscarded() {
+        DeliveryProcessor otherWorker = processorWith(senderOf(n -> {
+            throw new RetryableDeliveryException("Second worker failed");
+        }));
+        DeliveryProcessor worker = processorWith(senderOf(n -> {
+            advanceTime(TICK_INTERVAL);
+            otherWorker.processDueNotifications();
+        }));
+
+        worker.processDueNotifications();
+
+        assertEquals(NotificationStatus.PENDING, notification.getStatus());
+        assertEquals(1, notification.getAttemptCount());
+        assertEquals(LocalDateTime.now(clock).plus(DEFAULT_RETRY_DELAY), notification.getNextAttemptAt());
+    }
+
     // Scenario 1: successful delivery
 
     @Test

@@ -15,7 +15,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.UUID;
 
 @Component
 public class NotificationClaimer {
@@ -43,9 +42,7 @@ public class NotificationClaimer {
         }
     }
 
-    public record ClaimedNotification(Notification notification, String token) {}
-
-    public ClaimedNotification claimNext() {
+    public Notification claimNext() {
         // If another worker reserves the candidate first, read the queue again.
         for (int attempt = 0; attempt < 3; attempt++) {
             LocalDateTime now = LocalDateTime.now(clock);
@@ -64,22 +61,22 @@ public class NotificationClaimer {
             }
 
             Long id = candidates.getFirst();
-            String token = UUID.randomUUID().toString();
 
-            ClaimedNotification claim = transactionTemplate.execute(transaction -> {
+            Notification claimed = transactionTemplate.execute(transaction -> {
                 Notification notification = repository.findLockedById(id).orElse(null);
                 LocalDateTime claimedAt = LocalDateTime.now(clock);
 
-                if (notification == null || !notification.tryClaim(
-                        token, claimedAt, claimedAt.plus(claimDuration))) {
+                // Round up to seconds so the deadline survives database precision unchanged.
+                LocalDateTime reservedUntil = claimedAt.plus(claimDuration).withNano(0).plusSeconds(1);
+                if (notification == null || !notification.tryClaim(claimedAt, reservedUntil)) {
                     return null;
                 }
 
-                return new ClaimedNotification(notification, token);
+                return notification;
             });
 
-            if (claim != null) {
-                return claim;
+            if (claimed != null) {
+                return claimed;
             }
         }
 

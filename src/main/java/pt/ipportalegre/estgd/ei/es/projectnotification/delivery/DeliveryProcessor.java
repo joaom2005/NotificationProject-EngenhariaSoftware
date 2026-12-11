@@ -4,9 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.data.domain.PageRequest;
 
-import pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationPriority;
 import pt.ipportalegre.estgd.ei.es.projectnotification.entity.Notification;
 import pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationStatus;
 import pt.ipportalegre.estgd.ei.es.projectnotification.repository.NotificationRepository;
@@ -16,10 +14,7 @@ import pt.ipportalegre.estgd.ei.es.projectnotification.sender.PermanentDeliveryE
 import pt.ipportalegre.estgd.ei.es.projectnotification.sender.RetryableDeliveryException;
 
 import java.time.Clock;
-import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.List;
-import java.util.UUID;
 
 /**
  * Delivers PENDING notifications and delegates the retry decision to RetryPolicy.
@@ -29,7 +24,8 @@ import java.util.UUID;
  * crash or a failing sender can never make a notification disappear.
  *
  * <p>The sender is called OUTSIDE any transaction (a slow SMTP server must not hold a
- * database connection). Only the short step that records the outcome is transactional.
+ * database connection). Reserving the notification and recording the outcome each use
+ * a short transaction.
  */
 @Component
 public class DeliveryProcessor {
@@ -43,7 +39,6 @@ public class DeliveryProcessor {
     private final Clock clock;
     private final RetryPolicy retryPolicy;
 
-    private static final Duration CLAIM_DURATION = Duration.ofMinutes(5);
     private static final int MAX_ATTEMPTS_PER_POLL = 10;
 
     public DeliveryProcessor(
@@ -62,27 +57,29 @@ public class DeliveryProcessor {
     }
 
     /**
-     * Makes one delivery attempt for every notification that is due.
+     * Processes a bounded number of available notifications per poll.
      * A problem with one notification never stops the others.
      */
     public void processDueNotifications() {
         for (int i = 0; i < MAX_ATTEMPTS_PER_POLL; i++) {
-            NotificationClaimer.ClaimedNotification claim = notificationClaimer.claimNext();
-            if (claim == null) {
+            Notification notification = notificationClaimer.claimNext();
+            if (notification == null) {
                 return;
             }
 
             try {
-                deliver(claim.notification(), claim.token());
+                deliver(notification);
             } catch (RuntimeException e) {
                 log.error("Could not process notification {}",
-                        claim.notification().getId(), e);
+                        notification.getId(), e);
             }
         }
     }
 
-    private void deliver(Notification notification, String token) {
+    private void deliver(Notification notification) {
         Long id = notification.getId();
+        LocalDateTime reservedUntil = notification.getNextAttemptAt();
+        int attemptsBeforeSend = notification.getAttemptCount();
         String error = null;
         boolean retryable = false;
 
@@ -104,7 +101,7 @@ public class DeliveryProcessor {
         boolean canRetry = retryable;
 
         transactionTemplate.executeWithoutResult(
-                transaction -> recordOutcome(id, token, failure, canRetry));
+                transaction -> recordOutcome(id, reservedUntil, attemptsBeforeSend, failure, canRetry));
     }
 
     /**
@@ -113,12 +110,15 @@ public class DeliveryProcessor {
      *
      * @param error failure description, or null if the attempt succeeded
      */
-    private void recordOutcome(Long id, String token, String error, boolean retryable) {
+    private void recordOutcome(Long id, LocalDateTime reservedUntil, int attemptsBeforeSend,
+                               String error, boolean retryable) {
         Notification notification = repository.findLockedById(id).orElse(null);
 
+        // A later attempt may already have scheduled a retry for the same timestamp.
         if (notification == null
                 || notification.getStatus() != NotificationStatus.PENDING
-                || !notification.hasClaim(token)) {
+                || !reservedUntil.equals(notification.getNextAttemptAt())
+                || notification.getAttemptCount() != attemptsBeforeSend) {
             log.warn("Delivery claim for notification {} is no longer current", id);
             return;
         }
@@ -136,7 +136,6 @@ public class DeliveryProcessor {
             notification.scheduleRetry(retryPolicy.nextAttemptAt(notification.getAttemptCount(), now));
         }
 
-        notification.clearClaim();
         repository.save(notification);
     }
 

@@ -36,11 +36,6 @@ public class Notification {
     @Column(nullable = false)
     private LocalDateTime createdAt;
 
-    @Column(length = 36)
-    private String claimToken;
-
-    private LocalDateTime claimUntil;
-
     @Column(nullable = false, length = 100,
             columnDefinition = "varchar(100) default 'WEB'")
     private String sourceApplication = "WEB";
@@ -58,7 +53,7 @@ public class Notification {
     @Column(nullable = false)
     private int attemptCount = 0;
 
-    /** Earliest moment the next attempt may run. Null means "as soon as possible". */
+    /** Earliest moment a worker may take this notification. Null means immediately. */
     @Column(name = "next_attempt_at")
     private LocalDateTime nextAttemptAt;
 
@@ -158,25 +153,14 @@ public class Notification {
         }
     }
 
-    public boolean tryClaim(String token, LocalDateTime now, LocalDateTime until) {
+    public boolean tryClaim(LocalDateTime now, LocalDateTime until) {
         if (status != NotificationStatus.PENDING
-                || (nextAttemptAt != null && nextAttemptAt.isAfter(now))
-                || (claimUntil != null && claimUntil.isAfter(now))) {
+                || (nextAttemptAt != null && nextAttemptAt.isAfter(now))) {
             return false;
         }
 
-        claimToken = token;
-        claimUntil = until;
+        nextAttemptAt = until;
         return true;
-    }
-
-    public boolean hasClaim(String token) {
-        return token.equals(claimToken);
-    }
-
-    public void clearClaim() {
-        claimToken = null;
-        claimUntil = null;
     }
 
     // Getters and setters

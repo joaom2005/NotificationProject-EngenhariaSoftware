@@ -86,7 +86,7 @@
 
         <div class="detail-row"
              th:if="${notification.status.name() == 'PENDING' and notification.nextAttemptAt != null}">
-            <span class="detail-label">Next attempt</span>
+            <span class="detail-label">Available for processing from</span>
             <div th:text="${#temporals.format(notification.nextAttemptAt, 'yyyy-MM-dd HH:mm:ss')}">
                 2026-11-25 10:01:00
             </div>
