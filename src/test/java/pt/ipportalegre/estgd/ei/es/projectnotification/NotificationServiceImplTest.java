@@ -1,9 +1,9 @@
 package pt.ipportalegre.estgd.ei.es.projectnotification;
 
 import jakarta.persistence.EntityNotFoundException;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
@@ -22,6 +22,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -44,6 +45,9 @@ class NotificationServiceImplTest {
 
     @Test
     void createNotification_savesNotificationWithRequestData() {
+        when(notificationRepository.save(any(Notification.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0, Notification.class));
+
         service.createNotification(buildRequest());
 
         ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
@@ -57,6 +61,9 @@ class NotificationServiceImplTest {
 
     @Test
     void createNotification_savesAsPendingWithoutAttempts() {
+        when(notificationRepository.save(any(Notification.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0, Notification.class));
+
         service.createNotification(buildRequest());
 
         ArgumentCaptor<Notification> captor = ArgumentCaptor.forClass(Notification.class);
@@ -68,18 +75,9 @@ class NotificationServiceImplTest {
     }
 
     @Test
-    void getNotifications_returnsAllFromRepository() {
-        List<Notification> expected = List.of(
-                new Notification(List.of("a@example.com"), "One", "Body 1", NotificationChannel.EMAIL),
-                new Notification(List.of("b@example.com"), "Two", "Body 2", NotificationChannel.EMAIL));
-        when(notificationRepository.findAll()).thenReturn(expected);
-
-        assertEquals(expected, service.getNotifications());
-    }
-
-    @Test
     void getNotification_whenFound_returnsIt() {
-        Notification notification = new Notification(List.of("a@example.com"), "One", "Body", NotificationChannel.EMAIL);
+        Notification notification = new Notification(
+                List.of("a@example.com"), "One", "Body", NotificationChannel.EMAIL);
         when(notificationRepository.findById(1L)).thenReturn(Optional.of(notification));
 
         assertSame(notification, service.getNotification(1L));

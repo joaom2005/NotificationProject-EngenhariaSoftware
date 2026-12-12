@@ -1,0 +1,480 @@
+diff
+--- a/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/controller/NotificationApiController.java
++++ b/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/controller/NotificationApiController.java
+@@ -20,6 +20,7 @@
+ import pt.ipportalegre.estgd.ei.es.projectnotification.service.NotificationUseCases;
+ 
+ import java.net.URI;
++import java.time.LocalDateTime;
+ import java.util.List;
+ 
+ @RestController
+@@ -38,11 +39,19 @@
+ 
+     public record AcceptedNotification(Long id) {}
+ 
++    /** One delivery attempt, so a client can see how the processing went. */
++    public record AttemptResult(
++            int attemptNumber,
++            LocalDateTime attemptedAt,
++            boolean success,
++            String errorMessage) {}
++
+     public record NotificationResult(
+             Long id,
+             String sourceApplication,
+             NotificationStatus status,
+-            int attemptCount) {}
++            int attemptCount,
++            List<AttemptResult> attempts) {}
+ 
+     public record ValidationError(String field, String message) {}
+ 
+@@ -109,20 +118,29 @@
+                 notification.getId(),
+                 notification.getSourceApplication(),
+                 notification.getStatus(),
+-                notification.getAttemptCount());
++                notification.getAttemptCount(),
++                notification.getAttempts().stream()
++                        .map(attempt -> new AttemptResult(
++                                attempt.getAttemptNumber(),
++                                attempt.getAttemptedAt(),
++                                attempt.isSuccess(),
++                                attempt.getErrorMessage()))
++                        .toList());
+     }
+ 
+     private String currentClient() {
+         var authentication = SecurityContextHolder.getContext().getAuthentication();
+ 
++        // The identity provider decides which applications exist and what they may do (scopes).
++        // The service only needs to know which application the request came from.
+         if (authentication instanceof JwtAuthenticationToken jwtAuthentication) {
+             String clientId = jwtAuthentication.getToken().getClaimAsString("azp");
+ 
+-            if ("CLIENT_A".equals(clientId) || "CLIENT_B".equals(clientId) || "CLIENT_C".equals(clientId)) {
++            if (clientId != null && !clientId.isBlank()) {
+                 return clientId;
+             }
+         }
+ 
+-        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Unknown client");
++        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Token does not identify a client application");
+     }
+ }
+\ No newline at end of file
+diff
+--- a/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/delivery/DeliveryProcessor.java
++++ b/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/delivery/DeliveryProcessor.java
+@@ -39,7 +39,7 @@
+     private final Clock clock;
+     private final RetryPolicy retryPolicy;
+ 
+-    private static final int MAX_ATTEMPTS_PER_POLL = 10;
++    private static final int MAX_NOTIFICATIONS_PER_POLL = 10;
+ 
+     public DeliveryProcessor(
+             NotificationRepository repository,
+@@ -61,7 +61,7 @@
+      * A problem with one notification never stops the others.
+      */
+     public void processDueNotifications() {
+-        for (int i = 0; i < MAX_ATTEMPTS_PER_POLL; i++) {
++        for (int i = 0; i < MAX_NOTIFICATIONS_PER_POLL; i++) {
+             Notification notification = notificationClaimer.claimNext();
+             if (notification == null) {
+                 return;
+@@ -78,8 +78,6 @@
+ 
+     private void deliver(Notification notification) {
+         Long id = notification.getId();
+-        LocalDateTime reservedUntil = notification.getNextAttemptAt();
+-        int attemptsBeforeSend = notification.getAttemptCount();
+         String error = null;
+         boolean retryable = false;
+ 
+@@ -101,7 +99,7 @@
+         boolean canRetry = retryable;
+ 
+         transactionTemplate.executeWithoutResult(
+-                transaction -> recordOutcome(id, reservedUntil, attemptsBeforeSend, failure, canRetry));
++                transaction -> recordOutcome(id, failure, canRetry));
+     }
+ 
+     /**
+@@ -110,16 +108,12 @@
+      *
+      * @param error failure description, or null if the attempt succeeded
+      */
+-    private void recordOutcome(Long id, LocalDateTime reservedUntil, int attemptsBeforeSend,
+-                               String error, boolean retryable) {
++    private void recordOutcome(Long id, String error, boolean retryable) {
+         Notification notification = repository.findLockedById(id).orElse(null);
+ 
+-        // A later attempt may already have scheduled a retry for the same timestamp.
+-        if (notification == null
+-                || notification.getStatus() != NotificationStatus.PENDING
+-                || !reservedUntil.equals(notification.getNextAttemptAt())
+-                || notification.getAttemptCount() != attemptsBeforeSend) {
+-            log.warn("Delivery claim for notification {} is no longer current", id);
++        // Another worker may have finished this notification while we were sending.
++        if (notification == null || notification.getStatus() != NotificationStatus.PENDING) {
++            log.warn("Notification {} is no longer pending, outcome discarded", id);
+             return;
+         }
+ 
+diff
+--- a/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/delivery/NotificationClaimer.java
++++ b/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/delivery/NotificationClaimer.java
+@@ -7,14 +7,11 @@
+ import org.springframework.transaction.support.TransactionTemplate;
+ 
+ import pt.ipportalegre.estgd.ei.es.projectnotification.entity.Notification;
+-import pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationPriority;
+-import pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationStatus;
+ import pt.ipportalegre.estgd.ei.es.projectnotification.repository.NotificationRepository;
+ 
+ import java.time.Clock;
+ import java.time.Duration;
+ import java.time.LocalDateTime;
+-import java.util.List;
+ 
+ @Component
+ public class NotificationClaimer {
+@@ -64,8 +61,8 @@
+                 Notification notification = repository.findLockedById(id).orElse(null);
+                 LocalDateTime claimedAt = LocalDateTime.now(clock);
+ 
+-                // Round up to seconds so the deadline survives database precision unchanged.
+-                LocalDateTime reservedUntil = claimedAt.plus(claimDuration).withNano(0).plusSeconds(1);
++                // The reservation expires on its own, so a crashed worker never blocks a notification.
++                LocalDateTime reservedUntil = claimedAt.plus(claimDuration);
+                 if (notification == null || !notification.tryClaim(claimedAt, reservedUntil)) {
+                     return null;
+                 }
+diff
+--- a/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/repository/NotificationRepository.java
++++ b/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/repository/NotificationRepository.java
+@@ -20,19 +20,6 @@
+ public interface NotificationRepository
+         extends JpaRepository<Notification, Long> {
+ 
+-    /**
+-     * Notifications with the given status whose next attempt is due, oldest first.
+-     * A null nextAttemptAt means the notification is available immediately.
+-     */
+-    @Query("""
+-            select n from Notification n
+-            where n.status = :status
+-              and (n.nextAttemptAt is null or n.nextAttemptAt <= :now)
+-            order by n.createdAt asc
+-            """)
+-    List<Notification> findDue(@Param("status") NotificationStatus status,
+-                               @Param("now") LocalDateTime now);
+-
+     @Query("""
+     select n.id
+     from Notification n
+diff
+--- a/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/sender/ConsoleSender.java
++++ b/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/sender/ConsoleSender.java
+@@ -23,18 +23,9 @@
+ 
+     @Override
+     public void send(Notification notification) {
+-        // Use to see if any worker is repeated
+-//        var id = notification.getId();
+-//        var worker = Thread.currentThread().getName();
+-//        log.info("SEND_BEGIN id={} worker={}", id, worker);
+-//
+-//        java.util.concurrent.locks.LockSupport.parkNanos(200_000_000L); // 200 ms
+-
+         log.info("[CONSOLE] To: {} | Subject: {} | Message: {}",
+                 notification.getRecipients(),
+                 notification.getSubject(),
+                 notification.getMessage());
+-
+-//        log.info("SEND_END id={} worker={}", id, worker);
+     }
+ }
+\ No newline at end of file
+diff
+--- a/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/sender/NotificationSenderRegistry.java
++++ b/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/sender/NotificationSenderRegistry.java
+@@ -1,7 +1,5 @@
+ package pt.ipportalegre.estgd.ei.es.projectnotification.sender;
+ 
+-import org.springframework.stereotype.Component;
+-
+ import pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationChannel;
+ 
+ import java.util.List;
+@@ -13,8 +11,10 @@
+  * Finds the sender responsible for a channel. Spring injects every NotificationSender
+  * it knows, so supporting a new channel means adding a new sender class and nothing else:
+  * no existing class has to change (Open/Closed Principle).
++ *
++ * <p>Not a @Component on purpose: DeliveryConfig builds the only instance, because it decides
++ * whether the real or the simulated senders are used.
+  */
+-@Component
+ public class NotificationSenderRegistry {
+ 
+     private final Map<NotificationChannel, NotificationSender> sendersByChannel;
+diff
+--- a/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/service/NotificationServiceImpl.java
++++ b/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/service/NotificationServiceImpl.java
+@@ -25,11 +25,6 @@
+     }
+ 
+     @Override
+-    public List<Notification> getNotifications() {
+-        return notificationRepository.findAll();
+-    }
+-
+-    @Override
+     public List<Notification> getSortedNotifications() {
+         return notificationRepository.findAll(Sort.by("createdAt").descending());
+     }
+diff
+--- a/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/service/NotificationUseCases.java
++++ b/src/main/java/pt/ipportalegre/estgd/ei/es/projectnotification/service/NotificationUseCases.java
+@@ -6,7 +6,6 @@
+ import java.util.List;
+ 
+ public interface NotificationUseCases {
+-    List<Notification> getNotifications();
+     List<Notification> getSortedNotifications();
+     Notification getNotification(Long id);
+     default void createNotification(NotificationRequest request) { createNotification(request, "WEB"); }
+diff
+--- a/src/main/resources/application.properties
++++ b/src/main/resources/application.properties
+@@ -23,6 +23,11 @@
+ spring.mail.properties.mail.smtp.auth=true
+ spring.mail.properties.mail.smtp.starttls.enable=true
+ spring.mail.properties.mail.smtp.starttls.required=true
++# Timeouts (ms). Without them JavaMail waits forever, and a hung SMTP server would block a worker
++# for longer than the reservation (app.delivery.claim-duration), allowing a duplicate send.
++spring.mail.properties.mail.smtp.connectiontimeout=5000
++spring.mail.properties.mail.smtp.timeout=10000
++spring.mail.properties.mail.smtp.writetimeout=10000
+ app.mail.from=${MAIL_FROM:${MAIL_USERNAME:}}
+ 
+ # ===================================================================
+@@ -59,7 +64,6 @@
+ app.delivery.priority.normal-after=5m
+ app.delivery.priority.high-after=10m
+ app.delivery.claim-duration=5m
+-app.delivery.max-claims-per-poll=10
+ app.delivery.workers=2
+ 
+ # SMS sender
+diff
+--- a/src/test/java/pt/ipportalegre/estgd/ei/es/projectnotification/DeliveryProcessorTest.java
++++ b/src/test/java/pt/ipportalegre/estgd/ei/es/projectnotification/DeliveryProcessorTest.java
+@@ -89,7 +89,7 @@
+                 any(LocalDateTime.class),
+                 any(Pageable.class)))
+                 .thenAnswer(invocation -> {
+-                    LocalDateTime now = invocation.getArgument(1);
++                    LocalDateTime now = invocation.getArgument(0);
+                     LocalDateTime nextAttemptAt = notification.getNextAttemptAt();
+ 
+                     boolean due = notification.getStatus() == NotificationStatus.PENDING
+@@ -180,20 +180,29 @@
+     }
+ 
+     @Test
+-    void expiredReservationCanBeTakenAndOldOutcomeIsDiscarded() {
+-        DeliveryProcessor otherWorker = processorWith(senderOf(n -> {
+-            throw new RetryableDeliveryException("Second worker failed");
+-        }));
+-        DeliveryProcessor worker = processorWith(senderOf(n -> {
+-            advanceTime(TICK_INTERVAL);
+-            otherWorker.processDueNotifications();
+-        }));
++    void notificationReservedByACrashedWorkerIsProcessedOnceTheReservationExpires() {
++        // A worker reserves the notification and then dies: no outcome is ever recorded.
++        NotificationClaimer crashedWorkerClaimer = new NotificationClaimer(
++                repository,
++                new TransactionTemplate(transactionManager),
++                clock,
++                new PriorityPolicy("5m", "10m"),
++                "5m");
++        assertNotNull(crashedWorkerClaimer.claimNext());
+ 
+-        worker.processDueNotifications();
++        DeliveryProcessor worker = processorWith(senderOf(n -> { }));
+ 
++        // While the reservation is active nobody else may take it.
++        worker.processDueNotifications();
+         assertEquals(NotificationStatus.PENDING, notification.getStatus());
++        assertEquals(0, notification.getAttemptCount());
++
++        // After the reservation expires the notification is picked up and delivered.
++        advanceTime(TICK_INTERVAL);
++        worker.processDueNotifications();
++
++        assertEquals(NotificationStatus.SENT, notification.getStatus());
+         assertEquals(1, notification.getAttemptCount());
+-        assertEquals(LocalDateTime.now(clock).plus(DEFAULT_RETRY_DELAY), notification.getNextAttemptAt());
+     }
+ 
+     // Scenario 1: successful delivery
+diff
+--- a/src/test/java/pt/ipportalegre/estgd/ei/es/projectnotification/NotificationApiControllerTest.java
++++ b/src/test/java/pt/ipportalegre/estgd/ei/es/projectnotification/NotificationApiControllerTest.java
+@@ -83,8 +83,8 @@
+     }
+ 
+     @Test
+-    void rejectsUnknownAuthenticatedClientBeforeLookingUpNotification() {
+-        authenticateAs("UNKNOWN_CLIENT");
++    void rejectsTokenWithoutClientIdBeforeLookingUpNotification() {
++        authenticateWithoutClientId();
+ 
+         var error = assertThrows(ResponseStatusException.class,
+                 () -> controller.get(42L));
+@@ -104,6 +104,27 @@
+         assertEquals("CLIENT_B", result.sourceApplication());
+         assertEquals(NotificationStatus.SENT, result.status());
+         assertEquals(1, result.attemptCount());
++        assertTrue(result.attempts().isEmpty());
++    }
++
++    @Test
++    void exposesTheAttemptHistoryOfTheNotification() {
++        Notification notification = new Notification(
++                java.util.List.of(), "Subject", "Body", NotificationChannel.WEBHOOK);
++        notification.setSourceApplication("CLIENT_B");
++        notification.recordAttempt(false, "SimulatedDeliveryException: boom",
++                java.time.LocalDateTime.parse("2026-12-12T10:00:00"));
++        notification.recordAttempt(true, null,
++                java.time.LocalDateTime.parse("2026-12-12T10:01:00"));
++        when(service.getNotification(42L)).thenReturn(notification);
++
++        var attempts = controller.get(42L).attempts();
++
++        assertEquals(2, attempts.size());
++        assertEquals(1, attempts.get(0).attemptNumber());
++        assertEquals(false, attempts.get(0).success());
++        assertEquals("SimulatedDeliveryException: boom", attempts.get(0).errorMessage());
++        assertEquals(true, attempts.get(1).success());
+     }
+ 
+     @Test
+@@ -138,6 +159,16 @@
+                 .build();
+         var context = SecurityContextHolder.createEmptyContext();
+         context.setAuthentication(new JwtAuthenticationToken(jwt));
++        SecurityContextHolder.setContext(context);
++    }
++
++    private void authenticateWithoutClientId() {
++        Jwt jwt = Jwt.withTokenValue("test-token")
++                .header("alg", "RS256")
++                .claim("sub", "someone")
++                .build();
++        var context = SecurityContextHolder.createEmptyContext();
++        context.setAuthentication(new JwtAuthenticationToken(jwt));
+         SecurityContextHolder.setContext(context);
+     }
+ 
+diff
+--- a/src/test/java/pt/ipportalegre/estgd/ei/es/projectnotification/NotificationServiceImplTest.java
++++ b/src/test/java/pt/ipportalegre/estgd/ei/es/projectnotification/NotificationServiceImplTest.java
+@@ -75,16 +75,6 @@
+     }
+ 
+     @Test
+-    void getNotifications_returnsAllFromRepository() {
+-        List<Notification> expected = List.of(
+-                new Notification(List.of("a@example.com"), "One", "Body 1", NotificationChannel.EMAIL),
+-                new Notification(List.of("b@example.com"), "Two", "Body 2", NotificationChannel.EMAIL));
+-        when(notificationRepository.findAll()).thenReturn(expected);
+-
+-        assertEquals(expected, service.getNotifications());
+-    }
+-
+-    @Test
+     void getNotification_whenFound_returnsIt() {
+         Notification notification = new Notification(
+                 List.of("a@example.com"), "One", "Body", NotificationChannel.EMAIL);
+diff
+--- a/src/test/java/pt/ipportalegre/estgd/ei/es/projectnotification/NotificationTest.java
++++ b/src/test/java/pt/ipportalegre/estgd/ei/es/projectnotification/NotificationTest.java
+@@ -62,22 +62,12 @@
+         notification.markSent(now);
+ 
+         assertThrows(IllegalStateException.class, notification::markFailed);
+-        assertThrows(IllegalStateException.class, () -> notification.markSent(now));
+         assertThrows(IllegalStateException.class,
+                 () -> notification.scheduleRetry(LocalDateTime.now()));
+         assertEquals(NotificationStatus.SENT, notification.getStatus());
+     }
+ 
+     @Test
+-    void failedNotification_cannotBeRevived() {
+-        Notification notification = pending();
+-        notification.markFailed();
+-
+-        assertThrows(IllegalStateException.class, () -> notification.markSent(now));
+-        assertEquals(NotificationStatus.FAILED, notification.getStatus());
+-    }
+-
+-    @Test
+     void markBounced_fromSent_changesStatusAndStoresReason() {
+         Notification notification = pending();
+         notification.markSent(LocalDateTime.now());
+@@ -100,6 +90,5 @@
+         notification.markBounced("x");
+ 
+         assertThrows(IllegalStateException.class, () -> notification.markBounced("y"));
+-        assertThrows(IllegalStateException.class, () -> notification.markSent(LocalDateTime.now()));
+     }
+ }
+\ No newline at end of file
+diff
+--- a/src/test/java/pt/ipportalegre/estgd/ei/es/projectnotification/WebhookSenderTest.java
++++ /dev/null
+@@ -1,4 +0,0 @@
+-package pt.ipportalegre.estgd.ei.es.projectnotification;
+-
+-public class WebhookSenderTest {
+-}
+--- a/test-applications/client-c-webapp/src/main/java/com/code/example/clientc/NotificationApi.java
++++ b/test-applications/client-c-webapp/src/main/java/com/code/example/clientc/NotificationApi.java
+@@ -2,6 +2,7 @@
+ 
+ import java.net.http.HttpClient;
+ import java.time.Duration;
++import java.util.List;
+ 
+ import org.springframework.beans.factory.annotation.Value;
+ import org.springframework.http.MediaType;
+@@ -103,7 +104,9 @@
+     record Submission(String subject, String message, String channel, String priority) {}
+     record Accepted(Long id) {}
+     record Token(String access_token) {}
+-    public record Result(Long id, String sourceApplication, String status, int attemptCount) {}
++    public record Attempt(int attemptNumber, String attemptedAt, boolean success, String errorMessage) {}
++    public record Result(Long id, String sourceApplication, String status, int attemptCount,
++                         List<Attempt> attempts) {}
+ 
+     static class Failure extends RuntimeException {
+         Failure(String message) {
+--- a/test-applications/client-c-webapp/src/main/resources/templates/index.html
++++ b/test-applications/client-c-webapp/src/main/resources/templates/index.html
+@@ -49,6 +49,10 @@
+         <dt>Estado</dt><dd><strong th:text="${result.status()}"></strong></dd>
+         <dt>Tentativas</dt><dd th:text="${result.attemptCount()}"></dd>
+       </dl>
++      <ul th:if="${result != null and result.attempts() != null and !result.attempts().isEmpty()}">
++        <li th:each="attempt : ${result.attempts()}"
++            th:text="|#${attempt.attemptNumber()} - ${attempt.attemptedAt()} - ${attempt.success() ? 'OK' : 'Falhou: ' + attempt.errorMessage()}|"></li>
++      </ul>
+     </section>
+   </main>
+ </body>

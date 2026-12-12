@@ -7,14 +7,11 @@ import org.springframework.stereotype.Component;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import pt.ipportalegre.estgd.ei.es.projectnotification.entity.Notification;
-import pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationPriority;
-import pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationStatus;
 import pt.ipportalegre.estgd.ei.es.projectnotification.repository.NotificationRepository;
 
 import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
-import java.util.List;
 
 @Component
 public class NotificationClaimer {
@@ -47,27 +44,25 @@ public class NotificationClaimer {
         for (int attempt = 0; attempt < 3; attempt++) {
             LocalDateTime now = LocalDateTime.now(clock);
 
-            List<Long> candidates = repository.findClaimCandidates(
-                    NotificationStatus.PENDING,
-                    now,
-                    NotificationPriority.HIGH,
-                    NotificationPriority.NORMAL,
-                    policy.normalCutoff(now),
-                    policy.highCutoff(now),
-                    PageRequest.of(0, 1));
+            Long id = repository.findClaimCandidates(
+                            now,
+                            policy.normalCutoff(now),
+                            policy.highCutoff(now),
+                            PageRequest.of(0, 1))
+                    .stream()
+                    .findFirst()
+                    .orElse(null);
 
-            if (candidates.isEmpty()) {
+            if (id == null) {
                 return null;
             }
 
-            Long id = candidates.getFirst();
-
-            Notification claimed = transactionTemplate.execute(transaction -> {
+            Notification claimed = transactionTemplate.execute(_ -> {
                 Notification notification = repository.findLockedById(id).orElse(null);
                 LocalDateTime claimedAt = LocalDateTime.now(clock);
 
-                // Round up to seconds so the deadline survives database precision unchanged.
-                LocalDateTime reservedUntil = claimedAt.plus(claimDuration).withNano(0).plusSeconds(1);
+                // The reservation expires on its own, so a crashed worker never blocks a notification.
+                LocalDateTime reservedUntil = claimedAt.plus(claimDuration);
                 if (notification == null || !notification.tryClaim(claimedAt, reservedUntil)) {
                     return null;
                 }

@@ -4,7 +4,7 @@ import pt.ipportalegre.estgd.ei.es.projectnotification.entity.Notification;
 import pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationChannel;
 
 /**
- * A delivery mechanism for notifications (email today, other channels later).
+ * A delivery mechanism for notifications (email, console, SMS).
  */
 public interface NotificationSender {
     /** The channel this sender is responsible for. */

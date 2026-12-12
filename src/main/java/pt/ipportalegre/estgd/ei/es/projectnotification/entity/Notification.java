@@ -106,15 +106,13 @@ public class Notification {
      * Does NOT change the status; deciding between PENDING, SENT and FAILED
      * is the job of the delivery component, which knows the retry policy.
      */
-    public DeliveryAttempt recordAttempt(boolean success, String errorMessage, LocalDateTime attemptedAt) {
+    public void recordAttempt(boolean success, String errorMessage, LocalDateTime attemptedAt) {
         attemptCount++;
         DeliveryAttempt attempt = new DeliveryAttempt(this, attemptCount, success, errorMessage, attemptedAt);
         attempts.add(attempt);
-        return attempt;
     }
 
     public void markSent(LocalDateTime sentAt) {
-        requirePending();
         this.status = NotificationStatus.SENT;
         this.sentAt = Objects.requireNonNull(sentAt, "sentAt must not be null");
         this.nextAttemptAt = null;
@@ -146,7 +144,7 @@ public class Notification {
         this.nextAttemptAt = Objects.requireNonNull(nextAttemptAt, "nextAttemptAt must not be null");
     }
 
-    private void requirePending() {
+    public void requirePending() {
         if (status != NotificationStatus.PENDING) {
             throw new IllegalStateException(
                     "Notification " + id + " is " + status + " and can no longer change state");

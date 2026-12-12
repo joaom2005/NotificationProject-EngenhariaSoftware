@@ -39,7 +39,7 @@ public class DeliveryProcessor {
     private final Clock clock;
     private final RetryPolicy retryPolicy;
 
-    private static final int MAX_ATTEMPTS_PER_POLL = 10;
+    private static final int MAX_NOTIFICATIONS_PER_POLL = 10;
 
     public DeliveryProcessor(
             NotificationRepository repository,
@@ -61,7 +61,7 @@ public class DeliveryProcessor {
      * A problem with one notification never stops the others.
      */
     public void processDueNotifications() {
-        for (int i = 0; i < MAX_ATTEMPTS_PER_POLL; i++) {
+        for (int i = 0; i < MAX_NOTIFICATIONS_PER_POLL; i++) {
             Notification notification = notificationClaimer.claimNext();
             if (notification == null) {
                 return;
@@ -78,8 +78,6 @@ public class DeliveryProcessor {
 
     private void deliver(Notification notification) {
         Long id = notification.getId();
-        LocalDateTime reservedUntil = notification.getNextAttemptAt();
-        int attemptsBeforeSend = notification.getAttemptCount();
         String error = null;
         boolean retryable = false;
 
@@ -101,7 +99,7 @@ public class DeliveryProcessor {
         boolean canRetry = retryable;
 
         transactionTemplate.executeWithoutResult(
-                transaction -> recordOutcome(id, reservedUntil, attemptsBeforeSend, failure, canRetry));
+                _ -> recordOutcome(id, failure, canRetry));
     }
 
     /**
@@ -110,16 +108,12 @@ public class DeliveryProcessor {
      *
      * @param error failure description, or null if the attempt succeeded
      */
-    private void recordOutcome(Long id, LocalDateTime reservedUntil, int attemptsBeforeSend,
-                               String error, boolean retryable) {
+    private void recordOutcome(Long id, String error, boolean retryable) {
         Notification notification = repository.findLockedById(id).orElse(null);
 
-        // A later attempt may already have scheduled a retry for the same timestamp.
-        if (notification == null
-                || notification.getStatus() != NotificationStatus.PENDING
-                || !reservedUntil.equals(notification.getNextAttemptAt())
-                || notification.getAttemptCount() != attemptsBeforeSend) {
-            log.warn("Delivery claim for notification {} is no longer current", id);
+        // Another worker may have finished this notification while we were sending.
+        if (notification == null || notification.getStatus() != NotificationStatus.PENDING) {
+            log.warn("Notification {} is no longer pending, outcome discarded", id);
             return;
         }
 
@@ -129,6 +123,7 @@ public class DeliveryProcessor {
         notification.recordAttempt(success, error, now);
 
         if (success) {
+            notification.requirePending();
             notification.markSent(now);
         } else if (!retryable || !retryPolicy.hasAttemptsLeft(notification.getAttemptCount())) {
             notification.markFailed();

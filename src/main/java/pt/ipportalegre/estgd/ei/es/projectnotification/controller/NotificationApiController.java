@@ -3,6 +3,8 @@ package pt.ipportalegre.estgd.ei.es.projectnotification.controller;
 import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Validator;
 
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
@@ -18,6 +20,7 @@ import pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationStatus
 import pt.ipportalegre.estgd.ei.es.projectnotification.service.NotificationUseCases;
 
 import java.net.URI;
+import java.time.LocalDateTime;
 import java.util.List;
 
 @RestController
@@ -26,29 +29,44 @@ public class NotificationApiController {
 
     private final NotificationUseCases notifications;
     private final Validator validator;
-    private final String clientAKey;
-    private final String clientBKey;
+
+    public record CreateNotificationRequest(
+            String subject,
+            String message,
+            List<String> recipients,
+            NotificationChannel channel,
+            NotificationPriority priority) {}
+
+    public record AcceptedNotification(Long id) {}
+
+    /** One delivery attempt, so a client can see how the processing went. */
+    public record AttemptResult(
+            int attemptNumber,
+            LocalDateTime attemptedAt,
+            boolean success,
+            String errorMessage) {}
+
+    public record NotificationResult(
+            Long id,
+            String sourceApplication,
+            NotificationStatus status,
+            int attemptCount,
+            List<AttemptResult> attempts) {}
+
+    public record ValidationError(String field, String message) {}
+
 
     public NotificationApiController(
             NotificationUseCases notifications,
-            Validator validator,
-            @Value("${app.integration.clients.client-a.key:}") String clientAKey,
-            @Value("${app.integration.clients.client-b.key:}") String clientBKey) {
-        if (!clientAKey.isBlank() && clientAKey.equals(clientBKey)) {
-            throw new IllegalArgumentException("Client API keys must be distinct");
-        }
-
+            Validator validator) {
         this.notifications = notifications;
         this.validator = validator;
-        this.clientAKey = clientAKey;
-        this.clientBKey = clientBKey;
     }
 
     @PostMapping
     public ResponseEntity<?> create(
-            @RequestHeader(name = "X-Api-Key", required = false) String key,
             @RequestBody CreateNotificationRequest body) {
-        String source = identifyClient(key);
+        String source = currentClient();
 
         NotificationRequest request = new NotificationRequest();
         request.setSubject(body.subject());
@@ -82,9 +100,8 @@ public class NotificationApiController {
 
     @GetMapping("/{id}")
     public NotificationResult get(
-            @RequestHeader(name = "X-Api-Key", required = false) String key,
             @PathVariable Long id) {
-        String source = identifyClient(key);
+        String source = currentClient();
 
         Notification notification;
         try {
@@ -101,35 +118,29 @@ public class NotificationApiController {
                 notification.getId(),
                 notification.getSourceApplication(),
                 notification.getStatus(),
-                notification.getAttemptCount());
+                notification.getAttemptCount(),
+                notification.getAttempts().stream()
+                        .map(attempt -> new AttemptResult(
+                                attempt.getAttemptNumber(),
+                                attempt.getAttemptedAt(),
+                                attempt.isSuccess(),
+                                attempt.getErrorMessage()))
+                        .toList());
     }
 
-    private String identifyClient(String key) {
-        if (!clientAKey.isBlank() && clientAKey.equals(key)) {
-            return "CLIENT_A";
+    private String currentClient() {
+        var authentication = SecurityContextHolder.getContext().getAuthentication();
+
+        // The identity provider decides which applications exist and what they may do (scopes).
+        // The service only needs to know which application the request came from.
+        if (authentication instanceof JwtAuthenticationToken jwtAuthentication) {
+            String clientId = jwtAuthentication.getToken().getClaimAsString("azp");
+
+            if (clientId != null && !clientId.isBlank()) {
+                return clientId;
+            }
         }
 
-        if (!clientBKey.isBlank() && clientBKey.equals(key)) {
-            return "CLIENT_B";
-        }
-
-        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Invalid API key");
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Token does not identify a client application");
     }
-
-    public record CreateNotificationRequest(
-            String subject,
-            String message,
-            List<String> recipients,
-            NotificationChannel channel,
-            NotificationPriority priority) {}
-
-    public record AcceptedNotification(Long id) {}
-
-    public record NotificationResult(
-            Long id,
-            String sourceApplication,
-            NotificationStatus status,
-            int attemptCount) {}
-
-    public record ValidationError(String field, String message) {}
 }

@@ -92,10 +92,7 @@ class NotificationPriorityRepositoryTest {
         repository.flush();
 
         return repository.findClaimCandidates(
-                NotificationStatus.PENDING,
                 NOW,
-                HIGH,
-                NORMAL,
                 NOW.minusMinutes(5),
                 NOW.minusMinutes(10),
                 PageRequest.of(0, 10));
