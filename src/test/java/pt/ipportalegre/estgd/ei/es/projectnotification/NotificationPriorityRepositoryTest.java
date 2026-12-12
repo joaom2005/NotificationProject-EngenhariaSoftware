@@ -20,8 +20,11 @@ import static pt.ipportalegre.estgd.ei.es.projectnotification.entity.Notificatio
 import static pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationPriority.*;
 
 @DataJpaTest(properties = {
-        "spring.datasource.url=jdbc:mysql://localhost:3307/notificationPriorityTestDB?createDatabaseIfNotExist=true",
-        "spring.jpa.hibernate.ddl-auto=update",
+        "spring.datasource.url=jdbc:h2:mem:notificationPriorityTestDB;MODE=MySQL;DB_CLOSE_DELAY=-1",
+        "spring.datasource.driver-class-name=org.h2.Driver",
+        "spring.datasource.username=sa",
+        "spring.datasource.password=",
+        "spring.jpa.hibernate.ddl-auto=create-drop",
         "spring.sql.init.mode=never"
 })
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
@@ -92,10 +95,7 @@ class NotificationPriorityRepositoryTest {
         repository.flush();
 
         return repository.findClaimCandidates(
-                NotificationStatus.PENDING,
                 NOW,
-                HIGH,
-                NORMAL,
                 NOW.minusMinutes(5),
                 NOW.minusMinutes(10),
                 PageRequest.of(0, 10));

@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="pt-PT" xmlns:th="http://www.thymeleaf.org">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cliente C · Notificações REST</title>
+  <link rel="stylesheet" th:href="@{/client.css}">
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell">
+      <span class="identity">CLIENT_C</span>
+      <h1>Notificações REST</h1>
+    </div>
+  </header>
+  <main class="shell panels">
+    <section aria-labelledby="create-title">
+      <h2 id="create-title">Nova notificação</h2>
+      <p class="hint">A entrega é feita pelo canal CONSOLE.</p>
+      <form method="post" th:action="@{/notifications}">
+        <label for="subject">Assunto</label>
+        <input id="subject" name="subject" th:value="${subject}" required>
+        <label for="message">Mensagem</label>
+        <textarea id="message" name="message" rows="4" th:text="${message}" required></textarea>
+        <label for="priority">Prioridade</label>
+        <select id="priority" name="priority">
+          <option value="LOW" th:selected="${priority == 'LOW'}">Baixa</option>
+          <option value="NORMAL" th:selected="${priority == null or priority == 'NORMAL'}">Normal</option>
+          <option value="HIGH" th:selected="${priority == 'HIGH'}">Alta</option>
+        </select>
+        <button type="submit">Submeter pedido</button>
+      </form>
+      <p class="notice error" role="alert" th:if="${submitError}" th:text="${submitError}"></p>
+      <p class="notice" role="status" th:if="${createdId}">
+        Pedido aceite. <a th:href="@{/(id=${createdId})}" th:text="|Consultar #${createdId}|">Consultar</a>
+      </p>
+    </section>
+    <section aria-labelledby="lookup-title">
+      <h2 id="lookup-title">Consultar estado e resultado</h2>
+      <form method="get" th:action="@{/}">
+        <label for="id">ID da notificação</label>
+        <input id="id" name="id" type="number" min="1" step="1" th:value="${lookup}" required>
+        <button type="submit">Consultar</button>
+      </form>
+      <p class="notice error" role="alert" th:if="${lookupError}" th:text="${lookupError}"></p>
+      <dl class="result" th:if="${result}">
+        <dt>ID</dt><dd th:text="${result.id()}"></dd>
+        <dt>Origem</dt><dd th:text="${result.sourceApplication()}"></dd>
+        <dt>Estado</dt><dd><strong th:text="${result.status()}"></strong></dd>
+        <dt>Tentativas</dt><dd th:text="${result.attemptCount()}"></dd>
+      </dl>
+      <ul th:if="${result != null and result.attempts() != null and !result.attempts().isEmpty()}">
+        <li th:each="attempt : ${result.attempts()}"
+            th:text="|#${attempt.attemptNumber()} - ${attempt.attemptedAt()} - ${attempt.success() ? 'OK' : 'Falhou: ' + attempt.errorMessage()}|"></li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>
