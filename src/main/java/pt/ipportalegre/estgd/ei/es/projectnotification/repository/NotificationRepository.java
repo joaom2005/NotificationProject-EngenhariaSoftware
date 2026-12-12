@@ -20,39 +20,23 @@ import java.util.List;
 public interface NotificationRepository
         extends JpaRepository<Notification, Long> {
 
-    /**
-     * Notifications with the given status whose next attempt is due, oldest first.
-     * A null nextAttemptAt means "never attempted / no delay", so it is always due.
-     */
     @Query("""
-            select n from Notification n
-            where n.status = :status
-              and (n.nextAttemptAt is null or n.nextAttemptAt <= :now)
-            order by n.createdAt asc
-            """)
-    List<Notification> findDue(@Param("status") NotificationStatus status,
-                               @Param("now") LocalDateTime now);
-
-    @Query("""
-        select n.id from Notification n
-        where n.status = :status
-          and (n.nextAttemptAt is null or n.nextAttemptAt <= :now)
-          and (n.claimUntil is null or n.claimUntil <= :now)
-        order by case
-            when n.priority = :high then 0
-            when coalesce(n.nextAttemptAt, n.createdAt) <= :tenMinutesAgo then 0
-            when n.priority = :normal then 1
-            when coalesce(n.nextAttemptAt, n.createdAt) <= :fiveMinutesAgo then 1
-            else 2
-        end,
-        coalesce(n.nextAttemptAt, n.createdAt) asc,
-        n.id asc
-        """)
+    select n.id
+    from Notification n
+    where n.status = pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationStatus.PENDING
+      and (n.nextAttemptAt is null or n.nextAttemptAt <= :now)
+    order by case
+        when n.priority = pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationPriority.HIGH then 0
+        when coalesce(n.nextAttemptAt, n.createdAt) <= :tenMinutesAgo then 0
+        when n.priority = pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationPriority.NORMAL then 1
+        when coalesce(n.nextAttemptAt, n.createdAt) <= :fiveMinutesAgo then 1
+        else 2
+    end,
+    coalesce(n.nextAttemptAt, n.createdAt) asc,
+    n.id asc
+    """)
     List<Long> findClaimCandidates(
-            @Param("status") NotificationStatus status,
             @Param("now") LocalDateTime now,
-            @Param("high") NotificationPriority high,
-            @Param("normal") NotificationPriority normal,
             @Param("fiveMinutesAgo") LocalDateTime fiveMinutesAgo,
             @Param("tenMinutesAgo") LocalDateTime tenMinutesAgo,
             Pageable page);

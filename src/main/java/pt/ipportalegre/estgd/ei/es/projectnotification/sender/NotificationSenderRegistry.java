@@ -1,7 +1,5 @@
 package pt.ipportalegre.estgd.ei.es.projectnotification.sender;
 
-import org.springframework.stereotype.Component;
-
 import pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationChannel;
 
 import java.util.List;
@@ -13,8 +11,10 @@ import java.util.stream.Collectors;
  * Finds the sender responsible for a channel. Spring injects every NotificationSender
  * it knows, so supporting a new channel means adding a new sender class and nothing else:
  * no existing class has to change (Open/Closed Principle).
+ *
+ * <p>Not a @Component on purpose: DeliveryConfig builds the only instance, because it decides
+ * whether the real or the simulated senders are used.
  */
-@Component
 public class NotificationSenderRegistry {
 
     private final Map<NotificationChannel, NotificationSender> sendersByChannel;

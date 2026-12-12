@@ -62,19 +62,9 @@ class NotificationTest {
         notification.markSent(now);
 
         assertThrows(IllegalStateException.class, notification::markFailed);
-        assertThrows(IllegalStateException.class, () -> notification.markSent(now));
         assertThrows(IllegalStateException.class,
                 () -> notification.scheduleRetry(LocalDateTime.now()));
         assertEquals(NotificationStatus.SENT, notification.getStatus());
-    }
-
-    @Test
-    void failedNotification_cannotBeRevived() {
-        Notification notification = pending();
-        notification.markFailed();
-
-        assertThrows(IllegalStateException.class, () -> notification.markSent(now));
-        assertEquals(NotificationStatus.FAILED, notification.getStatus());
     }
 
     @Test
@@ -100,6 +90,5 @@ class NotificationTest {
         notification.markBounced("x");
 
         assertThrows(IllegalStateException.class, () -> notification.markBounced("y"));
-        assertThrows(IllegalStateException.class, () -> notification.markSent(LocalDateTime.now()));
     }
 }

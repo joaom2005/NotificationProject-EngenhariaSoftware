@@ -25,11 +25,6 @@ public class NotificationServiceImpl implements NotificationUseCases {
     }
 
     @Override
-    public List<Notification> getNotifications() {
-        return notificationRepository.findAll();
-    }
-
-    @Override
     public List<Notification> getSortedNotifications() {
         return notificationRepository.findAll(Sort.by("createdAt").descending());
     }

@@ -36,11 +36,6 @@ public class Notification {
     @Column(nullable = false)
     private LocalDateTime createdAt;
 
-    @Column(length = 36)
-    private String claimToken;
-
-    private LocalDateTime claimUntil;
-
     @Column(nullable = false, length = 100,
             columnDefinition = "varchar(100) default 'WEB'")
     private String sourceApplication = "WEB";
@@ -58,7 +53,7 @@ public class Notification {
     @Column(nullable = false)
     private int attemptCount = 0;
 
-    /** Earliest moment the next attempt may run. Null means "as soon as possible". */
+    /** Earliest moment a worker may take this notification. Null means immediately. */
     @Column(name = "next_attempt_at")
     private LocalDateTime nextAttemptAt;
 
@@ -111,15 +106,13 @@ public class Notification {
      * Does NOT change the status; deciding between PENDING, SENT and FAILED
      * is the job of the delivery component, which knows the retry policy.
      */
-    public DeliveryAttempt recordAttempt(boolean success, String errorMessage, LocalDateTime attemptedAt) {
+    public void recordAttempt(boolean success, String errorMessage, LocalDateTime attemptedAt) {
         attemptCount++;
         DeliveryAttempt attempt = new DeliveryAttempt(this, attemptCount, success, errorMessage, attemptedAt);
         attempts.add(attempt);
-        return attempt;
     }
 
     public void markSent(LocalDateTime sentAt) {
-        requirePending();
         this.status = NotificationStatus.SENT;
         this.sentAt = Objects.requireNonNull(sentAt, "sentAt must not be null");
         this.nextAttemptAt = null;
@@ -151,32 +144,21 @@ public class Notification {
         this.nextAttemptAt = Objects.requireNonNull(nextAttemptAt, "nextAttemptAt must not be null");
     }
 
-    private void requirePending() {
+    public void requirePending() {
         if (status != NotificationStatus.PENDING) {
             throw new IllegalStateException(
                     "Notification " + id + " is " + status + " and can no longer change state");
         }
     }
 
-    public boolean tryClaim(String token, LocalDateTime now, LocalDateTime until) {
+    public boolean tryClaim(LocalDateTime now, LocalDateTime until) {
         if (status != NotificationStatus.PENDING
-                || (nextAttemptAt != null && nextAttemptAt.isAfter(now))
-                || (claimUntil != null && claimUntil.isAfter(now))) {
+                || (nextAttemptAt != null && nextAttemptAt.isAfter(now))) {
             return false;
         }
 
-        claimToken = token;
-        claimUntil = until;
+        nextAttemptAt = until;
         return true;
-    }
-
-    public boolean hasClaim(String token) {
-        return token.equals(claimToken);
-    }
-
-    public void clearClaim() {
-        claimToken = null;
-        claimUntil = null;
     }
 
     // Getters and setters

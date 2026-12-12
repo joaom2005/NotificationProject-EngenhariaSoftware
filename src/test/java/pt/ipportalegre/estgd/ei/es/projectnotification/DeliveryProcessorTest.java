@@ -84,15 +84,12 @@ class DeliveryProcessorTest {
         // The repository behaves like a tiny in-memory store holding this one notification:
         // it only returns it as a claim candidate while it is PENDING and due.
         when(repository.findClaimCandidates(
-                eq(NotificationStatus.PENDING),
                 any(LocalDateTime.class),
-                eq(NotificationPriority.HIGH),
-                eq(NotificationPriority.NORMAL),
                 any(LocalDateTime.class),
                 any(LocalDateTime.class),
                 any(Pageable.class)))
                 .thenAnswer(invocation -> {
-                    LocalDateTime now = invocation.getArgument(1);
+                    LocalDateTime now = invocation.getArgument(0);
                     LocalDateTime nextAttemptAt = notification.getNextAttemptAt();
 
                     boolean due = notification.getStatus() == NotificationStatus.PENDING
@@ -163,6 +160,49 @@ class DeliveryProcessorTest {
         for (int i = 0; i < MAX_ATTEMPTS + 2; i++) {
             tick(processor);
         }
+    }
+
+    // Worker reservations
+
+    @Test
+    void anotherWorkerCannotSendWhileReservationIsActive() {
+        DeliveryProcessor otherWorker = processorWith(senderOf(n -> fail("Notification is reserved")));
+        DeliveryProcessor worker = processorWith(senderOf(n -> {
+            assertTrue(n.getNextAttemptAt().isAfter(LocalDateTime.now(clock)));
+            otherWorker.processDueNotifications();
+        }));
+
+        worker.processDueNotifications();
+
+        assertEquals(NotificationStatus.SENT, notification.getStatus());
+        assertEquals(1, notification.getAttemptCount());
+        assertNull(notification.getNextAttemptAt());
+    }
+
+    @Test
+    void notificationReservedByACrashedWorkerIsProcessedOnceTheReservationExpires() {
+        // A worker reserves the notification and then dies: no outcome is ever recorded.
+        NotificationClaimer crashedWorkerClaimer = new NotificationClaimer(
+                repository,
+                new TransactionTemplate(transactionManager),
+                clock,
+                new PriorityPolicy("5m", "10m"),
+                "5m");
+        assertNotNull(crashedWorkerClaimer.claimNext());
+
+        DeliveryProcessor worker = processorWith(senderOf(n -> { }));
+
+        // While the reservation is active nobody else may take it.
+        worker.processDueNotifications();
+        assertEquals(NotificationStatus.PENDING, notification.getStatus());
+        assertEquals(0, notification.getAttemptCount());
+
+        // After the reservation expires the notification is picked up and delivered.
+        advanceTime(TICK_INTERVAL);
+        worker.processDueNotifications();
+
+        assertEquals(NotificationStatus.SENT, notification.getStatus());
+        assertEquals(1, notification.getAttemptCount());
     }
 
     // Scenario 1: successful delivery

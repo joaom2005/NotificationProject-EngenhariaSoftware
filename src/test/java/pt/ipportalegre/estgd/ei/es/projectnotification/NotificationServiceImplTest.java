@@ -75,16 +75,6 @@ class NotificationServiceImplTest {
     }
 
     @Test
-    void getNotifications_returnsAllFromRepository() {
-        List<Notification> expected = List.of(
-                new Notification(List.of("a@example.com"), "One", "Body 1", NotificationChannel.EMAIL),
-                new Notification(List.of("b@example.com"), "Two", "Body 2", NotificationChannel.EMAIL));
-        when(notificationRepository.findAll()).thenReturn(expected);
-
-        assertEquals(expected, service.getNotifications());
-    }
-
-    @Test
     void getNotification_whenFound_returnsIt() {
         Notification notification = new Notification(
                 List.of("a@example.com"), "One", "Body", NotificationChannel.EMAIL);

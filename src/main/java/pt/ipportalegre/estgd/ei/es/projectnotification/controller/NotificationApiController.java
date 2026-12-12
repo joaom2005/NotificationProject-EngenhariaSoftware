@@ -20,6 +20,7 @@ import pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationStatus
 import pt.ipportalegre.estgd.ei.es.projectnotification.service.NotificationUseCases;
 
 import java.net.URI;
+import java.time.LocalDateTime;
 import java.util.List;
 
 @RestController
@@ -38,11 +39,19 @@ public class NotificationApiController {
 
     public record AcceptedNotification(Long id) {}
 
+    /** One delivery attempt, so a client can see how the processing went. */
+    public record AttemptResult(
+            int attemptNumber,
+            LocalDateTime attemptedAt,
+            boolean success,
+            String errorMessage) {}
+
     public record NotificationResult(
             Long id,
             String sourceApplication,
             NotificationStatus status,
-            int attemptCount) {}
+            int attemptCount,
+            List<AttemptResult> attempts) {}
 
     public record ValidationError(String field, String message) {}
 
@@ -109,20 +118,29 @@ public class NotificationApiController {
                 notification.getId(),
                 notification.getSourceApplication(),
                 notification.getStatus(),
-                notification.getAttemptCount());
+                notification.getAttemptCount(),
+                notification.getAttempts().stream()
+                        .map(attempt -> new AttemptResult(
+                                attempt.getAttemptNumber(),
+                                attempt.getAttemptedAt(),
+                                attempt.isSuccess(),
+                                attempt.getErrorMessage()))
+                        .toList());
     }
 
     private String currentClient() {
         var authentication = SecurityContextHolder.getContext().getAuthentication();
 
+        // The identity provider decides which applications exist and what they may do (scopes).
+        // The service only needs to know which application the request came from.
         if (authentication instanceof JwtAuthenticationToken jwtAuthentication) {
             String clientId = jwtAuthentication.getToken().getClaimAsString("azp");
 
-            if ("CLIENT_A".equals(clientId) || "CLIENT_B".equals(clientId) || "CLIENT_C".equals(clientId)) {
+            if (clientId != null && !clientId.isBlank()) {
                 return clientId;
             }
         }
 
-        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Unknown client");
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Token does not identify a client application");
     }
 }

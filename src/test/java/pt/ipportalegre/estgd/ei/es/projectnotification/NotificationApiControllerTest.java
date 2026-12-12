@@ -1,4 +1,4 @@
-package pt.ipportalegre.estgd.ei.es.projectnotification.controller;
+package pt.ipportalegre.estgd.ei.es.projectnotification;
 
 import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Validation;
@@ -15,6 +15,8 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.server.ResponseStatusException;
 
+import pt.ipportalegre.estgd.ei.es.projectnotification.controller.GlobalExceptionHandler;
+import pt.ipportalegre.estgd.ei.es.projectnotification.controller.NotificationApiController;
 import pt.ipportalegre.estgd.ei.es.projectnotification.dto.NotificationRequest;
 import pt.ipportalegre.estgd.ei.es.projectnotification.entity.Notification;
 import pt.ipportalegre.estgd.ei.es.projectnotification.entity.NotificationChannel;
@@ -83,8 +85,8 @@ class NotificationApiControllerTest {
     }
 
     @Test
-    void rejectsUnknownAuthenticatedClientBeforeLookingUpNotification() {
-        authenticateAs("UNKNOWN_CLIENT");
+    void rejectsTokenWithoutClientIdBeforeLookingUpNotification() {
+        authenticateWithoutClientId();
 
         var error = assertThrows(ResponseStatusException.class,
                 () -> controller.get(42L));
@@ -104,6 +106,27 @@ class NotificationApiControllerTest {
         assertEquals("CLIENT_B", result.sourceApplication());
         assertEquals(NotificationStatus.SENT, result.status());
         assertEquals(1, result.attemptCount());
+        assertTrue(result.attempts().isEmpty());
+    }
+
+    @Test
+    void exposesTheAttemptHistoryOfTheNotification() {
+        Notification notification = new Notification(
+                java.util.List.of(), "Subject", "Body", NotificationChannel.WEBHOOK);
+        notification.setSourceApplication("CLIENT_B");
+        notification.recordAttempt(false, "SimulatedDeliveryException: boom",
+                java.time.LocalDateTime.parse("2026-12-12T10:00:00"));
+        notification.recordAttempt(true, null,
+                java.time.LocalDateTime.parse("2026-12-12T10:01:00"));
+        when(service.getNotification(42L)).thenReturn(notification);
+
+        var attempts = controller.get(42L).attempts();
+
+        assertEquals(2, attempts.size());
+        assertEquals(1, attempts.get(0).attemptNumber());
+        assertEquals(false, attempts.get(0).success());
+        assertEquals("SimulatedDeliveryException: boom", attempts.get(0).errorMessage());
+        assertEquals(true, attempts.get(1).success());
     }
 
     @Test
@@ -135,6 +158,16 @@ class NotificationApiControllerTest {
                 .header("alg", "RS256")
                 .claim("sub", clientId)
                 .claim("azp", clientId)
+                .build();
+        var context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(new JwtAuthenticationToken(jwt));
+        SecurityContextHolder.setContext(context);
+    }
+
+    private void authenticateWithoutClientId() {
+        Jwt jwt = Jwt.withTokenValue("test-token")
+                .header("alg", "RS256")
+                .claim("sub", "someone")
                 .build();
         var context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(new JwtAuthenticationToken(jwt));
